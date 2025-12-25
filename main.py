@@ -5,6 +5,8 @@ import network
 import urequests
 from config import TARGET_USER_ID, DISCORD_WEBHOOK_URL, WIFI_lockin
 
+# GPIO pin for the button (e.g., D2/GPIO 2)
+# Using PULL_UP means the button is wired between the pin and GND.
 button0 = Pin(2, Pin.IN, Pin.PULL_UP)
 button1 = Pin(13, Pin.IN, Pin.PULL_UP)
 
@@ -19,33 +21,37 @@ last_press_time = 0
 # --- Function to Connect to WiFi ---
 def connect_wifi(ssid, password):
     """Connects the ESP32 to the specified WiFi network."""
-    print(ssid, password) 
+    print(f"Connecting to {ssid}...") 
     wlan = network.WLAN(network.STA_IF)
-    print(wlan.status())
     wlan.active(False)
     time.sleep_ms(1000)
     wlan.active(True)
     wlan.connect(ssid, password)
-    for _ in range(5):
+    
+    # Wait for connection (approx 5 seconds timeout per network)
+    for _ in range(10): # Checked 10 times with shorter sleep for responsiveness
+        if wlan.isconnected():
+            break
         led.value(1)
-        time.sleep_ms(500)
+        time.sleep_ms(250)
         led.value(0)
-        time.sleep_ms(500)
+        time.sleep_ms(250)
 
     if wlan.isconnected():
         print('\nWiFi connected! IP address:', wlan.ifconfig()[0])
+        # Rapid blink to signal success
         for _ in range(3):
             led.value(1)
-            time.sleep_ms(250)
+            time.sleep_ms(100)
             led.value(0)
-            time.sleep_ms(250)
+            time.sleep_ms(100)
         return True
     
     print("Attempt failed")
     return False
 
 # --- Function to Send Discord Message ---
-def send_discord_message(button):
+def send_discord_message(button_index):
     """Constructs and sends the POST request to the Discord Webhook."""
     print("Attempting to send message...")
     led.value(1)
@@ -53,14 +59,12 @@ def send_discord_message(button):
     led.value(0)
     
     # Message content and payload setup...
-    message = "Ahoj <@" + TARGET_USER_ID[button] + ">! Potrebujou te v kuchyni!"
+    # Ensure TARGET_USER_ID is a list in your config
+    message = "Ahoj <@" + TARGET_USER_ID[button_index] + ">! Potrebujou te v kuchyni!"
     payload = ujson.dumps({"content": message})
     headers = {'Content-Type': 'application/json'}
     
     try:
-        # 1. Turn LED ON
-        
-        
         # Send the HTTP request
         response = urequests.post(DISCORD_WEBHOOK_URL, headers=headers, data=payload)
         
@@ -73,7 +77,8 @@ def send_discord_message(button):
                 time.sleep_ms(200) 
         else:
             print(f"Error sending message. Status Code: {response.status_code}")
-            print("Discord Error Response (if available):", response.text)
+            # response.text might not always exist on microcontroller depending on library version
+            # print("Discord Error Response:", response.text) 
             
         response.close()
         
@@ -81,35 +86,42 @@ def send_discord_message(button):
         print("An error occurred during the HTTP request:", e)
         
     finally:
-        # 2. Keep LED ON for half a second for visual feedback
+        # Visual feedback cleanup
         time.sleep_ms(500) 
-        
-        # 3. Turn LED OFF
         led.value(0)
 
 # --- Main Loop ---
-for login_data in WIFI_lockin:
-    if connect_wifi(login_data[0], login_data[1]):
-        print("Starting button monitoring loop...")
-        while True:
-            # Check if the button is pressed (LOW when pressed due to PULL_UP)
-            if button0.value() == 0:
-                current_time = time.ticks_ms()
-                button=0
-                
-                if time.ticks_diff(current_time, last_press_time) > DEBOUNCE_DELAY_MS:
-                    send_discord_message(button)
-                    last_press_time = current_time # Update the last press time
-                    
-            if button1.value() == 0:
-                current_time = time.ticks_ms()
-                button=1
-                
-                # Check for debounce delay
-                if time.ticks_diff(current_time, last_press_time) > DEBOUNCE_DELAY_MS:
-                    send_discord_message(button)
-                    last_press_time = current_time # Update the last press time
+
+wifi_connected = False
+
+# Keep looping until we are connected
+while not wifi_connected:
+    for login_data in WIFI_lockin:
+        # Try to connect to the current network in the list
+        if connect_wifi(login_data[0], login_data[1]):
+            wifi_connected = True
+            break # Exit the for-loop immediately if connected
+    
+    if not wifi_connected:
+        print("All networks failed. Retrying list in 3 seconds...")
+        time.sleep(3)
+
+# If we are here, we are connected
+print("Starting button monitoring loop...")
+
+while True:
+    current_time = time.ticks_ms()
+    
+    # Check Button 0
+    if button0.value() == 0:
+        if time.ticks_diff(current_time, last_press_time) > DEBOUNCE_DELAY_MS:
+            send_discord_message(0)
+            last_press_time = current_time 
             
-            time.sleep_ms(10)
-    else:
-        print("Failed to connect to WiFi")
+    # Check Button 1
+    if button1.value() == 0:
+        if time.ticks_diff(current_time, last_press_time) > DEBOUNCE_DELAY_MS:
+            send_discord_message(1)
+            last_press_time = current_time 
+            
+    time.sleep_ms(50) # Small delay to reduce CPU load
